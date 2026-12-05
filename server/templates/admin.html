@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>پنل مدیریت Musical</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#15121f;color:#f5f1ff;font-family:Tahoma,Arial,sans-serif}
+main{max-width:900px;margin:auto;padding:22px}h1{margin:0 0 8px}p{color:#bdb5ce}
+.card{background:#252132;border:1px solid #3c354b;border-radius:14px;padding:16px;margin:16px 0}
+input,select,button{font:inherit;border:0;border-radius:9px;padding:12px;margin:5px 0}
+input,select{background:#171421;color:#fff;width:100%;border:1px solid #4a425b}
+button{background:#7952d6;color:white;cursor:pointer}button.danger{background:#a83e55}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.item{padding:12px;border-bottom:1px solid #41394f;display:flex;justify-content:space-between;gap:10px;align-items:center}
+small{color:#bdb5ce}.status{padding:10px;background:#1c1927;border-radius:8px;white-space:pre-wrap}
+</style>
+</head>
+<body><main>
+<h1>Musical</h1><p>پنل مدیریت آهنگ‌ها و دسته‌بندی‌ها</p>
+<section class="card">
+<h3>اتصال مدیر</h3>
+<label>نشانی سرور</label><input id="base" placeholder="https://your-domain.com">
+<label>رمز مدیریت</label><input id="password" type="password" placeholder="رمز MUSICAL_ADMIN_PASSWORD">
+<button onclick="save()">ذخیره و اتصال</button>
+<div id="status" class="status">ابتدا نشانی سرور و رمز مدیریت را وارد کن.</div>
+</section>
+<section class="card">
+<h3>افزودن آهنگ</h3>
+<div class="grid">
+<div><label>عنوان آهنگ</label><input id="title"></div>
+<div><label>خواننده</label><input id="artist"></div>
+<div><label>دسته‌بندی</label><input id="category" list="categoryList"><datalist id="categoryList"></datalist></div>
+</div>
+<label>فایل آهنگ (MP3، M4A، AAC، OGG، WAV یا FLAC)</label><input id="audio" type="file" accept=".mp3,.m4a,.aac,.ogg,.wav,.flac,audio/*">
+<label>تصویر جلد (اختیاری)</label><input id="cover" type="file" accept="image/*">
+<button onclick="uploadSong()">ثبت آهنگ</button>
+</section>
+<section class="card">
+<h3>دسته‌بندی‌ها</h3>
+<div class="grid"><input id="newCategory" placeholder="نام دسته جدید"><button onclick="addCategory()">افزودن دسته</button></div>
+<div id="categories"></div>
+</section>
+<section class="card">
+<h3>فهرست آهنگ‌ها</h3>
+<button onclick="loadAll()">تازه‌سازی</button>
+<div id="songs"></div>
+<button onclick="publish()">انتشار فهرست و افزایش نسخه</button>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function base(){return $('base').value.trim().replace(/\/+$/,'')}
+function headers(){return {'X-Admin-Password':$('password').value}}
+function save(){sessionStorage.setItem('musicalBase',base());sessionStorage.setItem('musicalPass',$('password').value);loadAll()}
+function restore(){$('base').value=sessionStorage.getItem('musicalBase')||'';$('password').value=sessionStorage.getItem('musicalPass')||''}
+function say(s){$('status').textContent=s}
+async function api(path,opts={}){const r=await fetch(base()+path,{...opts,headers:{...headers(),...(opts.headers||{})}});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.error||('HTTP '+r.status));return d}
+async function loadAll(){try{const [s,c]=await Promise.all([api('/api/admin/songs'),api('/api/admin/categories')]);$('songs').innerHTML='';s.songs.forEach(x=>{const el=document.createElement('div');el.className='item';const t=document.createElement('span');t.textContent=x.title+' / '+x.artist+' / '+x.category+' '+(x.published?'(منتشرشده)':'(در انتظار انتشار)');const b=document.createElement('button');b.className='danger';b.textContent='حذف';b.onclick=()=>deleteSong(x.id);el.append(t,b);$('songs').append(el)});$('categories').innerHTML='';$('categoryList').innerHTML='';c.categories.forEach(n=>{const o=document.createElement('option');o.value=n;$('categoryList').append(o);const d=document.createElement('div');d.className='item';d.textContent=n;$('categories').append(d)});say('اتصال موفق بود.')}catch(e){say('خطا: '+e.message)}}
+async function uploadSong(){try{const f=new FormData();f.append('title',$('title').value);f.append('artist',$('artist').value);f.append('category',$('category').value);if($('audio').files[0])f.append('audio',$('audio').files[0]);if($('cover').files[0])f.append('cover',$('cover').files[0]);const d=await api('/api/admin/songs',{method:'POST',body:f});say(d.message);$('title').value='';$('artist').value='';$('audio').value='';$('cover').value='';loadAll()}catch(e){say('خطا: '+e.message)}}
+async function addCategory(){try{const f=new FormData();f.append('name',$('newCategory').value);await api('/api/admin/categories',{method:'POST',body:f});$('newCategory').value='';loadAll()}catch(e){say('خطا: '+e.message)}}
+async function deleteSong(id){if(!confirm('این آهنگ حذف شود؟'))return;try{await api('/api/admin/songs/'+id,{method:'DELETE'});loadAll()}catch(e){say('خطا: '+e.message)}}
+async function publish(){try{const d=await api('/api/admin/publish',{method:'POST'});say('انتشار انجام شد. نسخه جدید: '+d.version);loadAll()}catch(e){say('خطا: '+e.message)}}
+restore();
+</script>
+</body></html>
