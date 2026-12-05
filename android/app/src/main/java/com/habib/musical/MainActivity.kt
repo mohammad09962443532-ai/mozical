@@ -1,19 +1,23 @@
 package com.habib.musical
 
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.ScrollView
-import android.widget.Switch
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.VideoView
 import android.widget.Toast
@@ -31,265 +35,346 @@ import java.util.zip.ZipOutputStream
 
 class MainActivity : AppCompatActivity() {
     private val io = Executors.newSingleThreadExecutor()
+    private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
-    private lateinit var page: LinearLayout
-    private lateinit var statusText: TextView
-    private lateinit var songsBox: LinearLayout
-    private lateinit var serverInput: EditText
-    private lateinit var panelSwitch: Switch
-    private lateinit var playPauseButton: Button
-    private var currentSong = "هیچ آهنگی انتخاب نشده"
     private var isPlaying = false
-
+    private var currentIndex = -1
+    private var currentSong: JSONObject? = null
+    private var songs = JSONArray()
+    private lateinit var root: LinearLayout
+    private lateinit var songsBox: LinearLayout
+    private lateinit var miniTitle: TextView
+    private lateinit var miniPlay: Button
+    private lateinit var statusText: TextView
     private val prefs by lazy { getSharedPreferences("musical_settings", MODE_PRIVATE) }
     private val musicDir by lazy { File(filesDir, "music").apply { mkdirs() } }
     private val songsFile by lazy { File(filesDir, "songs.json") }
+    private val baseUrl: String get() = prefs.getString("server_url", "http://127.0.0.1:5000")!!.trim().trimEnd('/')
+    private val favorites by lazy { prefs.getStringSet("favorites", emptySet())!!.toMutableSet() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        showIntro()
+        // Intro starts immediately from the last cached configuration. Network updates are silent.
+        if (prefs.getBoolean("intro_enabled", true)) showIntro() else showHome()
+        io.execute { refreshFromServer(silent = true) }
     }
 
     private fun showIntro() {
-        val frame = FrameLayout(this)
-        frame.setBackgroundColor(0xFF090711.toInt())
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+        val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val video = VideoView(this)
         frame.addView(video, FrameLayout.LayoutParams(-1, -1))
-        val skip = Button(this).apply {
-            text = "ورود به برنامه"
-            alpha = 0.88f
-            setOnClickListener {
-                video.stopPlayback()
-                showHome()
-            }
-        }
-        val skipParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-        skipParams.bottomMargin = dp(28)
-        frame.addView(skip, skipParams)
         setContentView(frame)
-
+        val remotePath = prefs.getString("intro_local_file", "") ?: ""
+        val remoteFile = if (remotePath.isNotBlank()) File(remotePath) else null
         video.setOnCompletionListener { showHome() }
-        video.setOnErrorListener { _, _, _ ->
-            showHome()
-            true
-        }
+        video.setOnErrorListener { _, _, _ -> showHome(); true }
         try {
-            video.setVideoURI(Uri.parse("android.resource://$packageName/${R.raw.intro}"))
-            video.start()
+            if (remoteFile != null && remoteFile.exists() && remoteFile.length() > 0L) {
+                video.setVideoPath(remoteFile.absolutePath)
+            } else {
+                video.setVideoURI(Uri.parse("android.resource://$packageName/${R.raw.intro}"))
+            }
+            video.setOnPreparedListener { mp ->
+                val muted = prefs.getBoolean("intro_muted", false)
+                val volume = (prefs.getInt("intro_volume", 75).coerceIn(0, 100) / 100f)
+                val level = if (muted) 0f else volume
+                mp.setVolume(level, level)
+                mp.start()
+            }
         } catch (_: Exception) {
             showHome()
         }
     }
 
     private fun showHome() {
-        val scroll = ScrollView(this)
-        page = LinearLayout(this).apply {
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(24))
-            setBackgroundColor(0xFF15121F.toInt())
+            setBackgroundColor(Color.BLACK)
+            setPadding(dp(12), dp(12), dp(12), dp(6))
         }
-        scroll.addView(page)
-        setContentView(scroll)
+        setContentView(root)
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        val brand = text("Musical", 25f, true, GREEN).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(brand, LinearLayout.LayoutParams(0, dp(52), 1f))
+        header.addView(button("⟳") { syncSongs() }, LinearLayout.LayoutParams(dp(52), dp(48)))
+        header.addView(button("⋮") { showMoreMenu() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        root.addView(header)
 
-        addText("MUSICAL", 28f, true, 0xFFFFFFFF.toInt())
-        addText("پخش‌کننده موسیقی آفلاین", 14f, false, 0xFFBEB7CE.toInt())
-        addDivider()
-
-        addText("اتصال به پنل مدیریت", 18f, true, 0xFFFFFFFF.toInt())
-        serverInput = EditText(this).apply {
-            hint = "نشانی سرور، نمونه: https://example.com"
+        val search = EditText(this).apply {
+            hint = "جست‌وجوی آهنگ یا خواننده"
             setSingleLine(true)
-            setText(prefs.getString("server_url", ""))
-            setTextColor(0xFFFFFFFF.toInt())
-            setHintTextColor(0xFFAAA2B8.toInt())
-            setBackgroundColor(0xFF282336.toInt())
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF888888.toInt())
+            setBackgroundColor(0xFF171717.toInt())
+            setPadding(dp(12), 0, dp(12), 0)
         }
-        page.addView(serverInput, matchWrap())
-        panelSwitch = Switch(this).apply {
-            text = "فعال‌بودن اتصال پنل"
-            setTextColor(0xFFFFFFFF.toInt())
-            isChecked = prefs.getBoolean("panel_enabled", false)
+        root.addView(search, LinearLayout.LayoutParams(-1, dp(48)))
+        val tabs = horizontal()
+        listOf("همه آهنگ‌ها", "آلبوم‌ها", "هنرمندان", "سبک‌ها", "علاقه‌مندی‌ها").forEach { label ->
+            tabs.addView(button(label) { filterSongs(label) })
         }
-        page.addView(panelSwitch)
-        val saveRow = horizontal()
-        saveRow.addView(makeButton("ذخیره تنظیمات") {
-            saveSettings()
-            toast("تنظیمات ذخیره شد")
-        }, weightParams())
-        saveRow.addView(makeButton("بررسی به‌روزرسانی") { syncSongs() }, weightParams())
-        page.addView(saveRow)
+        val tabScroll = ScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) }
+        root.addView(tabScroll, LinearLayout.LayoutParams(-1, dp(48)))
 
-        statusText = addText("وضعیت: آماده، آهنگ‌های ذخیره‌شده بدون اینترنت پخش می‌شوند.", 13f, false, 0xFFBEB7CE.toInt())
-        addDivider()
-        addText("آهنگ‌ها", 21f, true, 0xFFFFFFFF.toInt())
+        val scroll = ScrollView(this)
         songsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        page.addView(songsBox, matchWrap())
-        addDivider()
+        scroll.addView(songsBox)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        addText("پخش‌کننده", 18f, true, 0xFFFFFFFF.toInt())
-        addTextViewCurrent()
-        val controls = horizontal()
-        playPauseButton = makeButton("توقف") { togglePlayback() }
-        controls.addView(playPauseButton, weightParams())
-        controls.addView(makeButton("انتقال به گوشی دیگر") { exportTransferPackage() }, weightParams())
-        page.addView(controls)
+        statusText = text("آهنگ‌های ذخیره‌شده بدون اینترنت پخش می‌شوند.", 11f, false, 0xFF888888.toInt())
+        root.addView(statusText)
+        val mini = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0xFF151515.toInt()); setPadding(dp(8), dp(4), dp(8), dp(4)) }
+        miniTitle = text("هنوز آهنگی پخش نشده", 13f, false, Color.WHITE)
+        mini.addView(miniTitle, LinearLayout.LayoutParams(0, dp(48), 1f))
+        miniPlay = button("▶") { togglePlayback() }
+        mini.addView(miniPlay, LinearLayout.LayoutParams(dp(52), dp(48)))
+        mini.setOnClickListener { currentSong?.let { showPlayerScreen() } }
+        root.addView(mini)
 
+        val nav = horizontal()
+        listOf("آهنگ‌ها", "پخش", "پوشه‌ها", "آلبوم‌ها", "هنرمندان", "تنظیمات").forEach { item ->
+            nav.addView(button(item) {
+                when (item) {
+                    "پخش" -> if (currentSong != null) showPlayerScreen() else toast("ابتدا یک آهنگ انتخاب کن")
+                    "تنظیمات" -> showAppInfo()
+                    else -> filterSongs(item)
+                }
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }
+        root.addView(ScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(nav) }, LinearLayout.LayoutParams(-1, dp(50)))
+        search.addTextChangedListener(SimpleTextWatcher { query -> renderSongs(query) })
         loadLocalSongs()
-        if (panelSwitch.isChecked && serverInput.text.toString().isNotBlank()) {
-            statusText.text = "وضعیت: اتصال پنل فعال است. برای دریافت آهنگ‌های جدید، بررسی به‌روزرسانی را بزن."
+    }
+
+    private fun filterSongs(label: String) {
+        val query = when (label) {
+            "علاقه‌مندی‌ها" -> "__favorites__"
+            "آلبوم‌ها", "هنرمندان", "سبک‌ها", "پوشه‌ها" -> label
+            else -> ""
         }
+        renderSongs(query)
     }
 
-    private var currentTitleView: TextView? = null
-
-    private fun addTextViewCurrent() {
-        currentTitleView = addText("در حال پخش: $currentSong", 14f, false, 0xFFE8E2F2.toInt())
-    }
-
-    private fun addText(text: String, size: Float, bold: Boolean, color: Int): TextView {
-        val view = TextView(this).apply {
-            this.text = text
-            textSize = size
-            setTextColor(color)
-            if (bold) setTypeface(null, android.graphics.Typeface.BOLD)
-            setPadding(0, dp(7), 0, dp(7))
+    private fun renderSongs(query: String = "") {
+        if (!::songsBox.isInitialized) return
+        songsBox.removeAllViews()
+        val q = query.trim().lowercase()
+        var shown = 0
+        for (i in 0 until songs.length()) {
+            val song = songs.optJSONObject(i) ?: continue
+            val title = song.optString("title", "بدون عنوان")
+            val artist = song.optString("artist", "ناشناس")
+            val category = song.optString("category", "")
+            val id = song.optString("id", title)
+            val matches = when (q) {
+                "__favorites__" -> favorites.contains(id)
+                "آلبوم‌ها" -> true
+                "هنرمندان" -> true
+                "سبک‌ها" -> category.isNotBlank()
+                "پوشه‌ها" -> true
+                else -> q.isBlank() || title.lowercase().contains(q) || artist.lowercase().contains(q) || category.lowercase().contains(q)
+            }
+            if (!matches) continue
+            shown++
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(5), dp(8), dp(5), dp(8)) }
+            val cover = ImageView(this).apply { setBackgroundColor(0xFF202020.toInt()); scaleType = ImageView.ScaleType.CENTER_CROP }
+            val coverFile = File(musicDir, song.optString("coverFile", ""))
+            if (coverFile.exists()) cover.setImageURI(Uri.fromFile(coverFile)) else cover.setImageResource(android.R.drawable.ic_media_play)
+            row.addView(cover, LinearLayout.LayoutParams(dp(58), dp(58)))
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+            info.addView(text(title, 16f, true, Color.WHITE))
+            info.addView(text(artist + if (category.isNotBlank()) "  •  $category" else "", 12f, false, 0xFFAAAAAA.toInt()))
+            row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(button("♡") {
+                if (favorites.contains(id)) favorites.remove(id) else favorites.add(id)
+                prefs.edit().putStringSet("favorites", favorites).apply()
+                renderSongs(query)
+            })
+            row.addView(button("⋮") { playSong(song, i) })
+            row.setOnClickListener { playSong(song, i); showPlayerScreen() }
+            songsBox.addView(row)
+            val line = View(this).apply { setBackgroundColor(0xFF242424.toInt()) }
+            songsBox.addView(line, LinearLayout.LayoutParams(-1, dp(1)))
         }
-        page.addView(view, matchWrap())
-        return view
+        if (shown == 0) songsBox.addView(text("هنوز آهنگی ذخیره نشده است. سرور را در Termux اجرا کن و از پنل آهنگ منتشر کن.", 14f, false, 0xFFAAAAAA.toInt()))
     }
 
-    private fun addDivider() {
-        val v = View(this).apply { setBackgroundColor(0xFF393247.toInt()) }
-        val p = LinearLayout.LayoutParams(-1, dp(1))
-        p.topMargin = dp(12)
-        p.bottomMargin = dp(12)
-        page.addView(v, p)
-    }
-
-    private fun horizontal() = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-    }
-
-    private fun makeButton(label: String, action: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            setOnClickListener { action() }
-        }
-
-    private fun matchWrap() = LinearLayout.LayoutParams(-1, -2).apply {
-        bottomMargin = dp(7)
-    }
-
-    private fun weightParams() = LinearLayout.LayoutParams(0, -2, 1f).apply {
-        marginEnd = dp(5)
-    }
-
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-
-    private fun saveSettings() {
-        prefs.edit()
-            .putString("server_url", serverInput.text.toString().trim().trimEnd('/'))
-            .putBoolean("panel_enabled", panelSwitch.isChecked)
-            .apply()
-    }
-
-    private fun baseUrl(): String = prefs.getString("server_url", "")!!.trim().trimEnd('/')
-
-    private fun syncSongs() {
-        saveSettings()
-        if (!panelSwitch.isChecked) {
-            toast("ابتدا اتصال پنل را روشن کن")
-            return
-        }
-        if (baseUrl().isBlank()) {
-            toast("نشانی سرور را وارد کن")
-            return
-        }
-        statusText.text = "وضعیت: در حال بررسی نسخه و دریافت آهنگ‌های جدید..."
-        io.execute {
-            try {
-                val manifest = apiGet("/api/v1/manifest")
-                val remoteVersion = manifest.optInt("version", 0)
-                val remoteSongs = manifest.optJSONArray("songs") ?: JSONArray()
-                val localSongs = JSONArray()
-                var downloaded = 0
-
-                for (i in 0 until remoteSongs.length()) {
-                    val remote = remoteSongs.getJSONObject(i)
-                    val id = remote.getString("id")
-                    val audioName = "song_${safeName(id)}.${extensionFrom(remote.optString("audioUrl"))}"
-                    val audioFile = File(musicDir, audioName)
-                    val audioUrl = remote.optString("audioUrl")
-                    if (!audioFile.exists() && audioUrl.isNotBlank()) {
-                        downloadFile(audioUrl, audioFile)
-                        downloaded++
-                    }
-
-                    var coverName = ""
-                    val coverUrl = remote.optString("coverUrl")
-                    if (coverUrl.isNotBlank()) {
-                        coverName = "cover_${safeName(id)}.${extensionFrom(coverUrl)}"
-                        val coverFile = File(musicDir, coverName)
-                        if (!coverFile.exists()) downloadFile(coverUrl, coverFile)
-                    }
-
-                    val item = JSONObject(remote.toString())
-                    item.put("audioFile", audioName)
-                    item.put("coverFile", coverName)
-                    localSongs.put(item)
-                }
-
-                songsFile.writeText(localSongs.toString(), Charsets.UTF_8)
-                prefs.edit().putInt("local_version", remoteVersion).apply()
-                runOnUiThread {
-                    loadLocalSongs()
-                    statusText.text = "وضعیت: نسخه $remoteVersion بررسی شد. $downloaded آهنگ جدید دریافت شد."
-                    toast("به‌روزرسانی تمام شد")
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    statusText.text = "خطا در اتصال یا دریافت: ${e.message ?: "نامشخص"}"
-                    toast("دریافت انجام نشد")
+    private fun showPlayerScreen() {
+        val song = currentSong ?: return
+        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(22), dp(20), dp(22), dp(20)); setBackgroundColor(Color.BLACK) }
+        setContentView(screen)
+        val top = horizontal()
+        top.addView(button("‹") { showHome() })
+        top.addView(text("در حال پخش", 17f, true, GREEN), LinearLayout.LayoutParams(0, dp(48), 1f))
+        top.addView(button("♡") { toggleFavoriteCurrent() })
+        screen.addView(top)
+        val cover = ImageView(this).apply { setBackgroundColor(0xFF202020.toInt()); scaleType = ImageView.ScaleType.CENTER_CROP }
+        val coverFile = File(musicDir, song.optString("coverFile", ""))
+        if (coverFile.exists()) cover.setImageURI(Uri.fromFile(coverFile)) else cover.setImageResource(android.R.drawable.ic_media_play)
+        val artParams = LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(dp(10), dp(18), dp(10), dp(18)) }
+        screen.addView(cover, artParams)
+        screen.addView(text(song.optString("title", "بدون عنوان"), 21f, true, Color.WHITE).apply { gravity = Gravity.CENTER })
+        screen.addView(text(song.optString("artist", "ناشناس"), 15f, false, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.CENTER })
+        val seek = SeekBar(this).apply { max = (player?.duration ?: 1).coerceAtLeast(1); progress = player?.currentPosition ?: 0 }
+        screen.addView(seek, LinearLayout.LayoutParams(-1, dp(48)))
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) player?.seekTo(progress) }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        val controls = horizontal().apply { gravity = Gravity.CENTER }
+        controls.addView(button("|◀") { playPrevious() })
+        controls.addView(button(if (isPlaying) "Ⅱ" else "▶") { togglePlayback(); showPlayerScreen() })
+        controls.addView(button("▶|") { playNext() })
+        screen.addView(controls)
+        handler.post(object : Runnable {
+            override fun run() {
+                if (seek.isAttachedToWindow) {
+                    seek.max = (player?.duration ?: 1).coerceAtLeast(1)
+                    seek.progress = player?.currentPosition ?: 0
+                    handler.postDelayed(this, 500)
                 }
             }
+        })
+    }
+
+    private fun toggleFavoriteCurrent() {
+        val song = currentSong ?: return
+        val id = song.optString("id", song.optString("title"))
+        if (favorites.contains(id)) favorites.remove(id) else favorites.add(id)
+        prefs.edit().putStringSet("favorites", favorites).apply()
+        toast(if (favorites.contains(id)) "به علاقه‌مندی‌ها اضافه شد" else "از علاقه‌مندی‌ها حذف شد")
+    }
+
+    private fun playPrevious() { if (currentIndex > 0) { playSong(songs.getJSONObject(currentIndex - 1), currentIndex - 1); showPlayerScreen() } }
+    private fun playNext() { if (currentIndex + 1 < songs.length()) { playSong(songs.getJSONObject(currentIndex + 1), currentIndex + 1); showPlayerScreen() } }
+
+    private fun playSong(song: JSONObject, index: Int) {
+        val filename = song.optString("audioFile")
+        val file = File(musicDir, filename)
+        if (!file.exists()) { toast("فایل این آهنگ روی گوشی نیست. سرور را بررسی کن."); return }
+        try {
+            player?.release()
+            currentSong = song
+            currentIndex = index
+            player = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnPreparedListener { mp ->
+                    mp.start()
+                    this@MainActivity.isPlaying = true
+                    if (::miniTitle.isInitialized) miniTitle.text = song.optString("title", "آهنگ") + " • " + song.optString("artist", "")
+                    if (::miniPlay.isInitialized) miniPlay.text = "Ⅱ"
+                }
+                setOnCompletionListener {
+                    this@MainActivity.isPlaying = false
+                    playNext()
+                }
+                setOnErrorListener { _, _, _ -> runOnUiThread { toast("این قالب صوتی پشتیبانی نمی‌شود") }; true }
+                prepareAsync()
+            }
+        } catch (e: Exception) { toast("پخش آهنگ انجام نشد: ${e.message}") }
+    }
+
+    private fun togglePlayback() {
+        val p = player ?: run { toast("ابتدا یک آهنگ انتخاب کن"); return }
+        try {
+            if (p.isPlaying) { p.pause(); isPlaying = false; miniPlay.text = "▶" }
+            else { p.start(); isPlaying = true; miniPlay.text = "Ⅱ" }
+        } catch (_: Exception) { toast("پخش‌کننده آماده نیست") }
+    }
+
+    private fun loadLocalSongs() {
+        if (!songsFile.exists()) songsFile.writeText(assets.open("songs.json").bufferedReader().use { it.readText() })
+        try { songs = JSONArray(songsFile.readText()); renderSongs() }
+        catch (e: Exception) { statusText.text = "خطا در خواندن فهرست: ${e.message}" }
+    }
+
+    private fun syncSongs() {
+        statusText.text = "در حال بررسی به‌روزرسانی..."
+        io.execute {
+            try { refreshFromServer(silent = false) }
+            catch (e: Exception) { runOnUiThread { statusText.text = "سرور در دسترس نیست؛ آهنگ‌های آفلاین قابل پخش‌اند." } }
+        }
+    }
+
+    private fun refreshFromServer(silent: Boolean) {
+        try {
+            val config = apiGet("/api/v1/config")
+            val remoteIntroVersion = config.optInt("introVersion", 1)
+            val localIntroVersion = prefs.getInt("intro_version", 0)
+            val introUrl = config.optString("introUrl", "")
+            if (introUrl.isNotBlank() && remoteIntroVersion != localIntroVersion) {
+                val ext = extensionFrom(introUrl)
+                val dest = File(filesDir, "intro_remote.$ext")
+                downloadFile(introUrl, dest)
+                prefs.edit().putString("intro_local_file", dest.absolutePath).putInt("intro_version", remoteIntroVersion).apply()
+            }
+            prefs.edit()
+                .putBoolean("intro_enabled", config.optBoolean("introEnabled", true))
+                .putBoolean("intro_muted", config.optBoolean("introMuted", false))
+                .putInt("intro_volume", config.optInt("introVolume", 75).coerceIn(0, 100))
+                .apply()
+
+            val manifest = apiGet("/api/v1/manifest")
+            val remoteSongs = manifest.optJSONArray("songs") ?: JSONArray()
+            val localSongs = JSONArray()
+            var downloaded = 0
+            for (i in 0 until remoteSongs.length()) {
+                val remote = remoteSongs.getJSONObject(i)
+                val id = remote.getString("id")
+                val audioName = "song_${safeName(id)}.${extensionFrom(remote.optString("audioUrl"))}"
+                val audioFile = File(musicDir, audioName)
+                val audioUrl = remote.optString("audioUrl")
+                if (!audioFile.exists() && audioUrl.isNotBlank()) { downloadFile(audioUrl, audioFile); downloaded++ }
+                var coverName = ""
+                val coverUrl = remote.optString("coverUrl")
+                if (coverUrl.isNotBlank()) {
+                    coverName = "cover_${safeName(id)}.${extensionFrom(coverUrl)}"
+                    val coverFile = File(musicDir, coverName)
+                    if (!coverFile.exists()) downloadFile(coverUrl, coverFile)
+                }
+                val item = JSONObject(remote.toString())
+                item.put("audioFile", audioName)
+                item.put("coverFile", coverName)
+                localSongs.put(item)
+            }
+            songsFile.writeText(localSongs.toString(), Charsets.UTF_8)
+            prefs.edit().putInt("local_version", manifest.optInt("version", 0)).apply()
+            runOnUiThread {
+                if (::songsBox.isInitialized) loadLocalSongs()
+                if (::statusText.isInitialized) statusText.text = "فهرست به‌روز است؛ $downloaded آهنگ جدید دریافت شد."
+                if (!silent) toast("به‌روزرسانی انجام شد؛ $downloaded آهنگ جدید")
+            }
+        } catch (e: Exception) {
+            if (!silent) runOnUiThread { if (::statusText.isInitialized) statusText.text = "سرور در دسترس نیست؛ آهنگ‌های آفلاین محفوظ‌اند." }
         }
     }
 
     private fun apiGet(path: String): JSONObject {
-        val connection = URL(baseUrl() + path).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15000
-        connection.readTimeout = 30000
-        connection.requestMethod = "GET"
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299) throw IllegalStateException("HTTP $code")
-            return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            connection.disconnect()
-        }
+        val c = URL(baseUrl + path).openConnection() as HttpURLConnection
+        c.connectTimeout = 5000; c.readTimeout = 30000; c.requestMethod = "GET"
+        try { if (c.responseCode !in 200..299) throw IllegalStateException("HTTP ${c.responseCode}"); return JSONObject(c.inputStream.bufferedReader().use { it.readText() }) }
+        finally { c.disconnect() }
     }
 
     private fun downloadFile(path: String, destination: File) {
-        val full = if (path.startsWith("http://") || path.startsWith("https://")) path else baseUrl() + path
-        val connection = URL(full).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15000
-        connection.readTimeout = 60000
+        val full = if (path.startsWith("http://") || path.startsWith("https://")) path else baseUrl + path
+        val c = URL(full).openConnection() as HttpURLConnection
+        c.connectTimeout = 10000; c.readTimeout = 120000
         try {
-            if (connection.responseCode !in 200..299) throw IllegalStateException("Download HTTP ${connection.responseCode}")
+            if (c.responseCode !in 200..299) throw IllegalStateException("Download HTTP ${c.responseCode}")
             val temp = File(destination.parentFile, destination.name + ".part")
-            connection.inputStream.use { input ->
-                FileOutputStream(temp).use { output -> input.copyTo(output) }
-            }
-            if (!temp.renameTo(destination)) {
-                temp.copyTo(destination, overwrite = true)
-                temp.delete()
-            }
-        } finally {
-            connection.disconnect()
-        }
+            c.inputStream.use { input -> FileOutputStream(temp).use { output -> input.copyTo(output) } }
+            if (!temp.renameTo(destination)) { temp.copyTo(destination, overwrite = true); temp.delete() }
+        } finally { c.disconnect() }
     }
 
     private fun extensionFrom(path: String): String {
@@ -297,146 +382,52 @@ class MainActivity : AppCompatActivity() {
         val ext = clean.substringAfterLast('.', "mp3").lowercase()
         return if (ext.matches(Regex("[a-z0-9]{2,5}"))) ext else "mp3"
     }
+    private fun safeName(value: String) = value.replace(Regex("[^A-Za-z0-9_-]"), "").take(50).ifBlank { "track" }
 
-    private fun safeName(value: String): String =
-        value.replace(Regex("[^A-Za-z0-9_-]"), "").take(50).ifBlank { "track" }
-
-    private fun loadLocalSongs() {
-        if (!songsFile.exists()) {
-            val seed = assets.open("songs.json").bufferedReader().use { it.readText() }
-            songsFile.writeText(seed)
-        }
-        songsBox.removeAllViews()
-        try {
-            val songs = JSONArray(songsFile.readText())
-            if (songs.length() == 0) {
-                val empty = TextView(this).apply {
-                    text = "هنوز آهنگی ذخیره نشده است. اتصال پنل را روشن کن و آهنگ‌ها را دریافت کن."
-                    setTextColor(0xFFBEB7CE.toInt())
-                    setPadding(0, dp(10), 0, dp(10))
-                }
-                songsBox.addView(empty)
-            }
-            for (i in 0 until songs.length()) {
-                val song = songs.getJSONObject(i)
-                val title = song.optString("title", "بدون عنوان")
-                val artist = song.optString("artist", "ناشناس")
-                val category = song.optString("category", "")
-                val row = TextView(this).apply {
-                    text = "$title\n$artist  •  $category"
-                    textSize = 15f
-                    setTextColor(0xFFFFFFFF.toInt())
-                    setPadding(dp(12), dp(12), dp(12), dp(12))
-                    setBackgroundColor(0xFF282336.toInt())
-                    setOnClickListener { playSong(song) }
-                }
-                val lp = matchWrap()
-                lp.topMargin = dp(4)
-                songsBox.addView(row, lp)
-            }
-        } catch (e: Exception) {
-            statusText.text = "فهرست آهنگ‌ها خوانده نشد: ${e.message}"
-        }
+    private fun showMoreMenu() {
+        val choices = arrayOf("بررسی به‌روزرسانی آهنگ‌ها", "بسته انتقال کتابخانه", "درباره Musical")
+        androidx.appcompat.app.AlertDialog.Builder(this).setItems(choices) { _, which ->
+            when (which) { 0 -> syncSongs(); 1 -> exportTransferPackage(); 2 -> showAppInfo() }
+        }.show()
     }
-
-    private fun playSong(song: JSONObject) {
-        val filename = song.optString("audioFile")
-        val file = File(musicDir, filename)
-        if (!file.exists()) {
-            toast("فایل این آهنگ روی گوشی نیست. اتصال پنل را بررسی کن.")
-            return
-        }
-        try {
-            player?.release()
-            player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                setOnPreparedListener {
-                    it.start()
-                    this@MainActivity.isPlaying = true
-                    playPauseButton.text = "توقف"
-                    currentSong = song.optString("title", "آهنگ")
-                    currentTitleView?.text = "در حال پخش: $currentSong"
-                }
-                setOnCompletionListener {
-                    this@MainActivity.isPlaying = false
-                    playPauseButton.text = "پخش"
-                }
-                setOnErrorListener { _, _, _ ->
-                    runOnUiThread { toast("این قالب صوتی در دستگاه پشتیبانی نمی‌شود") }
-                    true
-                }
-                prepareAsync()
-            }
-        } catch (e: Exception) {
-            toast("پخش آهنگ انجام نشد: ${e.message}")
-        }
-    }
-
-    private fun togglePlayback() {
-        val p = player
-        if (p == null) {
-            toast("ابتدا یک آهنگ را از فهرست انتخاب کن")
-            return
-        }
-        try {
-            if (p.isPlaying) {
-                p.pause()
-                isPlaying = false
-                playPauseButton.text = "ادامه پخش"
-            } else {
-                p.start()
-                isPlaying = true
-                playPauseButton.text = "توقف"
-            }
-        } catch (_: Exception) {
-            toast("پخش‌کننده آماده نیست")
-        }
-    }
+    private fun showAppInfo() { androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Musical").setMessage("پخش‌کننده موسیقی آفلاین\nسرور از Termux اجرا می‌شود و مدیریت آهنگ‌ها در پنل مرورگر است.").setPositiveButton("بستن", null).show() }
 
     private fun exportTransferPackage() {
         io.execute {
             try {
                 val outFile = File(cacheDir, "Musical-transfer.zip")
                 ZipOutputStream(FileOutputStream(outFile)).use { zip ->
-                    val apk = File(applicationInfo.sourceDir)
-                    addZipFile(zip, apk, "app/Musical.apk")
+                    addZipFile(zip, File(applicationInfo.sourceDir), "app/Musical.apk")
                     if (songsFile.exists()) addZipFile(zip, songsFile, "library/songs.json")
-                    musicDir.listFiles()?.filter { it.isFile }?.forEach {
-                        addZipFile(zip, it, "library/music/${it.name}")
-                    }
-                    val info = """{"app":"Musical","format":1,"note":"Install the APK, then import or keep the library files from this package."}"""
-                    zip.putNextEntry(ZipEntry("transfer-info.json"))
-                    zip.write(info.toByteArray())
-                    zip.closeEntry()
+                    musicDir.listFiles()?.filter { it.isFile }?.forEach { addZipFile(zip, it, "library/music/${it.name}") }
+                    zip.putNextEntry(ZipEntry("transfer-info.json")); zip.write("{\"app\":\"Musical\",\"format\":1}".toByteArray()); zip.closeEntry()
                 }
                 runOnUiThread {
                     val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/zip"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
+                    val intent = Intent(Intent.ACTION_SEND).apply { type = "application/zip"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                     startActivity(Intent.createChooser(intent, "انتقال Musical"))
                 }
-            } catch (e: Exception) {
-                runOnUiThread { toast("ساخت بسته انتقال ناموفق بود: ${e.message}") }
-            }
+            } catch (e: Exception) { runOnUiThread { toast("ساخت بسته انتقال ناموفق بود: ${e.message}") } }
         }
     }
+    private fun addZipFile(zip: ZipOutputStream, file: File, name: String) { zip.putNextEntry(ZipEntry(name)); file.inputStream().use { it.copyTo(zip) }; zip.closeEntry() }
 
-    private fun addZipFile(zip: ZipOutputStream, file: File, name: String) {
-        zip.putNextEntry(ZipEntry(name))
-        file.inputStream().use { it.copyTo(zip) }
-        zip.closeEntry()
+    private fun horizontal() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private fun text(value: String, size: Float, bold: Boolean, color: Int) = TextView(this).apply { text = value; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(5), dp(5), dp(5), dp(5)) }
+    private fun button(value: String, action: () -> Unit) = Button(this).apply { text = value; textSize = 12f; setTextColor(if (value.length < 4) GREEN else Color.WHITE); setBackgroundColor(0xFF171717.toInt()); setOnClickListener { action() } }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    override fun onBackPressed() {
+        if (::root.isInitialized && root.isAttachedToWindow) showHome() else super.onBackPressed()
     }
+    override fun onDestroy() { handler.removeCallbacksAndMessages(null); player?.release(); player = null; io.shutdown(); super.onDestroy() }
 
-    private fun toast(message: String) =
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    companion object { private const val GREEN = 0xFF45E6A0.toInt() }
+}
 
-    override fun onDestroy() {
-        player?.release()
-        player = null
-        io.shutdown()
-        super.onDestroy()
-    }
+private class SimpleTextWatcher(val changed: (String) -> Unit) : android.text.TextWatcher {
+    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { changed(s?.toString() ?: "") }
+    override fun afterTextChanged(s: android.text.Editable?) {}
 }

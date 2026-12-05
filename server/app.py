@@ -16,10 +16,11 @@ DATA.mkdir(parents=True, exist_ok=True)
 MEDIA.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__, template_folder="templates")
-app.config["MAX_CONTENT_LENGTH"] = 120 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 250 * 1024 * 1024
 
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".ogg", ".wav", ".flac"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+VIDEO_EXTENSIONS = {".mp4", ".webm"}
 
 
 def db():
@@ -49,7 +50,21 @@ def init_db():
             value TEXT NOT NULL
         );
         INSERT OR IGNORE INTO settings(key,value) VALUES('version','1');
+        INSERT OR IGNORE INTO settings(key,value) VALUES('intro_enabled','1');
+        INSERT OR IGNORE INTO settings(key,value) VALUES('intro_muted','0');
+        INSERT OR IGNORE INTO settings(key,value) VALUES('intro_volume','75');
+        INSERT OR IGNORE INTO settings(key,value) VALUES('intro_version','1');
+        INSERT OR IGNORE INTO settings(key,value) VALUES('intro_file','');
         """)
+
+
+def get_setting(con, key, default=""):
+    row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(con, key, value):
+    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
 
 
 init_db()
@@ -101,6 +116,23 @@ def manifest():
         version = int(con.execute("SELECT value FROM settings WHERE key='version'").fetchone()["value"])
         rows = con.execute("SELECT * FROM songs WHERE published=1 ORDER BY created_at DESC").fetchall()
     return jsonify(version=version, songs=[public_song(row) for row in rows])
+
+
+@app.get("/api/v1/config")
+def public_config():
+    with db() as con:
+        enabled = get_setting(con, "intro_enabled", "1") == "1"
+        muted = get_setting(con, "intro_muted", "0") == "1"
+        volume = max(0, min(100, int(get_setting(con, "intro_volume", "75"))))
+        version = int(get_setting(con, "intro_version", "1"))
+        filename = get_setting(con, "intro_file", "")
+    return jsonify(
+        introEnabled=enabled,
+        introMuted=muted,
+        introVolume=volume,
+        introVersion=version,
+        introUrl=f"/media/{filename}" if filename else ""
+    )
 
 
 @app.get("/api/v1/songs")
@@ -214,6 +246,65 @@ def publish():
         con.execute("UPDATE songs SET published=1")
         version = bump_version(con)
     return jsonify(ok=True, version=version, message="فهرست جدید منتشر شد.")
+
+
+@app.get("/api/admin/settings")
+@admin_required
+def admin_settings():
+    with db() as con:
+        filename = get_setting(con, "intro_file", "")
+        return jsonify(
+            introEnabled=get_setting(con, "intro_enabled", "1") == "1",
+            introMuted=get_setting(con, "intro_muted", "0") == "1",
+            introVolume=max(0, min(100, int(get_setting(con, "intro_volume", "75")))),
+            introVersion=int(get_setting(con, "intro_version", "1")),
+            introFile=filename,
+            introUrl=f"/media/{filename}" if filename else ""
+        )
+
+
+@app.post("/api/admin/settings")
+@admin_required
+def update_admin_settings():
+    data = request.get_json(silent=True) or request.form
+    enabled = bool(data.get("introEnabled", True))
+    muted = bool(data.get("introMuted", False))
+    try:
+        volume = max(0, min(100, int(data.get("introVolume", 75))))
+    except (TypeError, ValueError):
+        return jsonify(error="میزان صدای ویدیو معتبر نیست."), 400
+    with db() as con:
+        set_setting(con, "intro_enabled", "1" if enabled else "0")
+        set_setting(con, "intro_muted", "1" if muted else "0")
+        set_setting(con, "intro_volume", volume)
+        version = int(get_setting(con, "intro_version", "1"))
+    return jsonify(ok=True, introVersion=version, message="تنظیمات ویدیوی آغازین ذخیره شد.")
+
+
+@app.post("/api/admin/intro")
+@admin_required
+def upload_intro():
+    video = request.files.get("video")
+    if not video or not video.filename:
+        return jsonify(error="فایل ویدیوی آغازین را انتخاب کن."), 400
+    ext = Path(video.filename).suffix.lower()
+    if ext not in VIDEO_EXTENSIONS:
+        return jsonify(error="فقط فایل MP4 یا WebM پذیرفته می‌شود."), 400
+    filename = f"intro_{uuid.uuid4().hex}{ext}"
+    destination = MEDIA / filename
+    video.save(destination)
+    with db() as con:
+        old = get_setting(con, "intro_file", "")
+        set_setting(con, "intro_file", filename)
+        set_setting(con, "intro_enabled", "1")
+        version = int(get_setting(con, "intro_version", "1")) + 1
+        set_setting(con, "intro_version", version)
+    if old and old != filename:
+        try:
+            (MEDIA / old).unlink(missing_ok=True)
+        except OSError:
+            app.logger.exception("Could not remove old intro video")
+    return jsonify(ok=True, introVersion=version, introUrl=f"/media/{filename}", message="ویدیوی آغازین بارگذاری شد. تنظیمات را ذخیره و فهرست را منتشر کن.")
 
 
 @app.get("/health")

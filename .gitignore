@@ -11,3 +11,5 @@ server/media/*
 .env
 *.jks
 *.keystore
+server/data/*.sqlite
+server/data/*.sqlite3
