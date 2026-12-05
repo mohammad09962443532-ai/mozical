@@ -39,7 +39,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelSwitch: Switch
     private lateinit var playPauseButton: Button
     private var currentSong = "هیچ آهنگی انتخاب نشده"
-    private var this@MainActivity.isPlaying = false
+    private var isPlaying = false
 
     private val prefs by lazy { getSharedPreferences("musical_settings", MODE_PRIVATE) }
     private val musicDir by lazy { File(filesDir, "music").apply { mkdirs() } }
