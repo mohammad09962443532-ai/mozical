@@ -7,6 +7,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -121,51 +122,72 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHome() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        window.statusBarColor = 0xFF10131D.toInt()
+        window.navigationBarColor = 0xFF10131D.toInt()
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-            setPadding(dp(12), dp(12), dp(12), dp(6))
+            setBackgroundColor(0xFF10131D.toInt())
+            setPadding(dp(16), dp(12), dp(16), dp(8))
         }
         setContentView(root)
+
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
-        val brand = text("Musical", 25f, true, GREEN).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(brand, LinearLayout.LayoutParams(0, dp(52), 1f))
-        header.addView(button("⟳") { syncSongs() }, LinearLayout.LayoutParams(dp(52), dp(48)))
-        header.addView(button("⋮") { showMoreMenu() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val brandBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
+        brandBox.addView(text("MUSICAL", 25f, true, 0xFF62E6B5.toInt()))
+        brandBox.addView(text("موسیقی، همیشه همراه تو", 12f, false, 0xFF9BA7B8.toInt()))
+        header.addView(brandBox, LinearLayout.LayoutParams(0, dp(68), 1f))
+        header.addView(button("⟳") { syncSongs() }, LinearLayout.LayoutParams(dp(54), dp(54)))
+        header.addView(button("⋮") { showMoreMenu() }, LinearLayout.LayoutParams(dp(50), dp(54)))
         root.addView(header)
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            background = rounded(0xFF1B2934.toInt(), 22)
+        }
+        hero.addView(text("کتابخانه موسیقی تو", 21f, true, Color.WHITE))
+        hero.addView(text("آهنگ‌های مورد علاقه‌ات را پیدا کن و گوش بده", 13f, false, 0xFFB5C4CC.toInt()))
+        root.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, dp(14)) })
 
         val search = EditText(this).apply {
             hint = "جست‌وجوی آهنگ یا خواننده"
+            textSize = 16f
             setSingleLine(true)
             setTextColor(Color.WHITE)
-            setHintTextColor(0xFF888888.toInt())
-            setBackgroundColor(0xFF171717.toInt())
-            setPadding(dp(12), 0, dp(12), 0)
+            setHintTextColor(0xFF8794A5.toInt())
+            background = rounded(0xFF1B2230.toInt(), 16)
+            setPadding(dp(16), 0, dp(16), 0)
         }
-        root.addView(search, LinearLayout.LayoutParams(-1, dp(48)))
-        val tabs = horizontal()
-        listOf("همه آهنگ‌ها", "آلبوم‌ها", "هنرمندان", "سبک‌ها", "علاقه‌مندی‌ها").forEach { label ->
-            tabs.addView(button(label) { filterSongs(label) })
-        }
-        val tabScroll = ScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) }
-        root.addView(tabScroll, LinearLayout.LayoutParams(-1, dp(48)))
+        root.addView(search, LinearLayout.LayoutParams(-1, dp(56)))
 
-        val scroll = ScrollView(this)
+        root.addView(text("کتابخانه", 19f, true, Color.WHITE).apply { setPadding(dp(2), dp(12), 0, dp(4)) })
+        val tabs = horizontal().apply { setPadding(0, dp(4), 0, dp(8)) }
+        listOf("همه آهنگ‌ها", "آلبوم‌ها", "هنرمندان", "سبک‌ها", "علاقه‌مندی‌ها").forEach { label ->
+            tabs.addView(button(label) { filterSongs(label) }, LinearLayout.LayoutParams(-2, dp(44)).apply { setMargins(0, 0, dp(7), 0) })
+        }
+        root.addView(ScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) }, LinearLayout.LayoutParams(-1, dp(52)))
+
         songsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(songsBox)
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(songsBox) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        statusText = text("آهنگ‌های ذخیره‌شده بدون اینترنت پخش می‌شوند.", 11f, false, 0xFF888888.toInt())
-        root.addView(statusText)
-        val mini = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0xFF151515.toInt()); setPadding(dp(8), dp(4), dp(8), dp(4)) }
-        miniTitle = text("هنوز آهنگی پخش نشده", 13f, false, Color.WHITE)
-        mini.addView(miniTitle, LinearLayout.LayoutParams(0, dp(48), 1f))
-        miniPlay = button("▶") { togglePlayback() }
-        mini.addView(miniPlay, LinearLayout.LayoutParams(dp(52), dp(48)))
-        mini.setOnClickListener { currentSong?.let { showPlayerScreen() } }
-        root.addView(mini)
+        statusText = text("آهنگ‌های ذخیره‌شده بدون اینترنت پخش می‌شوند.", 12f, false, 0xFF8F9BAE.toInt())
+        root.addView(statusText, LinearLayout.LayoutParams(-1, dp(30)))
 
-        val nav = horizontal()
+        val mini = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(0xFF202C38.toInt(), 18)
+            setPadding(dp(12), dp(5), dp(10), dp(5))
+        }
+        miniTitle = text("هنوز آهنگی پخش نشده", 15f, true, Color.WHITE)
+        mini.addView(miniTitle, LinearLayout.LayoutParams(0, dp(58), 1f))
+        miniPlay = button("▶") { togglePlayback() }
+        mini.addView(miniPlay, LinearLayout.LayoutParams(dp(58), dp(52)))
+        mini.setOnClickListener { currentSong?.let { showPlayerScreen() } }
+        root.addView(mini, LinearLayout.LayoutParams(-1, dp(66)).apply { setMargins(0, 0, 0, dp(8)) })
+
+        val nav = horizontal().apply { gravity = Gravity.CENTER }
         listOf("آهنگ‌ها", "پخش", "پوشه‌ها", "آلبوم‌ها", "هنرمندان", "تنظیمات").forEach { item ->
             nav.addView(button(item) {
                 when (item) {
@@ -252,14 +274,14 @@ class MainActivity : AppCompatActivity() {
             }
             if (!matches) continue
             shown++
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(5), dp(8), dp(5), dp(8)) }
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), dp(9), dp(8), dp(9)); background = rounded(0xFF19212D.toInt(), 18) }
             val cover = ImageView(this).apply { setBackgroundColor(0xFF202020.toInt()); scaleType = ImageView.ScaleType.CENTER_CROP }
             val coverFile = File(musicDir, song.optString("coverFile", ""))
             if (coverFile.exists()) cover.setImageURI(Uri.fromFile(coverFile)) else cover.setImageResource(android.R.drawable.ic_media_play)
-            row.addView(cover, LinearLayout.LayoutParams(dp(58), dp(58)))
+            row.addView(cover, LinearLayout.LayoutParams(dp(70), dp(70)))
             val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
-            info.addView(text(title, 16f, true, Color.WHITE))
-            info.addView(text(artist + if (category.isNotBlank()) "  •  $category" else "", 12f, false, 0xFFAAAAAA.toInt()))
+            info.addView(text(title, 17f, true, Color.WHITE))
+            info.addView(text(artist + if (category.isNotBlank()) "  •  $category" else "", 13f, false, 0xFF9BA8B8.toInt()))
             row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(button("♡") {
                 if (favorites.contains(id)) favorites.remove(id) else favorites.add(id)
@@ -268,31 +290,39 @@ class MainActivity : AppCompatActivity() {
             })
             row.addView(button("⋮") { playSong(song, i) })
             row.setOnClickListener { playSong(song, i); showPlayerScreen() }
-            songsBox.addView(row)
-            val line = View(this).apply { setBackgroundColor(0xFF242424.toInt()) }
-            songsBox.addView(line, LinearLayout.LayoutParams(-1, dp(1)))
+            songsBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(5), 0, dp(5)) })
         }
         if (shown == 0) songsBox.addView(text("آهنگی در این بخش پیدا نشد.", 14f, false, 0xFFAAAAAA.toInt()))
     }
 
     private fun showPlayerScreen() {
         val song = currentSong ?: return
-        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(22), dp(20), dp(22), dp(20)); setBackgroundColor(Color.BLACK) }
+        window.statusBarColor = 0xFF10131D.toInt()
+        window.navigationBarColor = 0xFF10131D.toInt()
+        val screen = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(22), dp(14), dp(22), dp(18))
+            setBackgroundColor(0xFF10131D.toInt())
+        }
         setContentView(screen)
         val top = horizontal()
-        top.addView(button("‹") { showHome() })
-        top.addView(text("در حال پخش", 17f, true, GREEN), LinearLayout.LayoutParams(0, dp(48), 1f))
-        top.addView(button("♡") { toggleFavoriteCurrent() })
+        top.addView(button("‹") { showHome() }, LinearLayout.LayoutParams(dp(54), dp(52)))
+        top.addView(text("در حال پخش", 19f, true, 0xFF62E6B5.toInt()).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, dp(52), 1f))
+        top.addView(button("♡") { toggleFavoriteCurrent() }, LinearLayout.LayoutParams(dp(54), dp(52)))
         screen.addView(top)
-        val cover = ImageView(this).apply { setBackgroundColor(0xFF202020.toInt()); scaleType = ImageView.ScaleType.CENTER_CROP }
+
+        val coverFrame = FrameLayout(this).apply { background = rounded(0xFF202C38.toInt(), 26) }
+        val cover = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         val coverFile = File(musicDir, song.optString("coverFile", ""))
         if (coverFile.exists()) cover.setImageURI(Uri.fromFile(coverFile)) else cover.setImageResource(android.R.drawable.ic_media_play)
-        val artParams = LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(dp(10), dp(18), dp(10), dp(18)) }
-        screen.addView(cover, artParams)
-        screen.addView(text(song.optString("title", "بدون عنوان"), 21f, true, Color.WHITE).apply { gravity = Gravity.CENTER })
-        screen.addView(text(song.optString("artist", "ناشناس"), 15f, false, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.CENTER })
+        coverFrame.addView(cover, FrameLayout.LayoutParams(-1, -1))
+        screen.addView(coverFrame, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(dp(8), dp(18), dp(8), dp(22)) })
+
+        screen.addView(text(song.optString("title", "بدون عنوان"), 23f, true, Color.WHITE).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER })
+        screen.addView(text(song.optString("artist", "ناشناس"), 16f, false, 0xFF9BA8B8.toInt()).apply { gravity = Gravity.CENTER })
         val seek = SeekBar(this).apply { max = MusicPlaybackService.duration.coerceAtLeast(1); progress = MusicPlaybackService.position }
-        screen.addView(seek, LinearLayout.LayoutParams(-1, dp(48)))
+        screen.addView(seek, LinearLayout.LayoutParams(-1, dp(58)).apply { setMargins(0, dp(10), 0, dp(8)) })
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) {
                 val seekIntent = Intent(this@MainActivity, MusicPlaybackService::class.java).apply {
@@ -305,10 +335,11 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
         val controls = horizontal().apply { gravity = Gravity.CENTER }
-        controls.addView(button("|◀") { playPrevious() })
-        controls.addView(button(if (MusicPlaybackService.isPlaying) "Ⅱ" else "▶") { togglePlayback(); showPlayerScreen() })
-        controls.addView(button("▶|") { playNext() })
+        controls.addView(button("|◀") { playPrevious() }, LinearLayout.LayoutParams(dp(76), dp(66)))
+        controls.addView(button(if (MusicPlaybackService.isPlaying) "Ⅱ" else "▶") { togglePlayback(); showPlayerScreen() }, LinearLayout.LayoutParams(dp(88), dp(72)))
+        controls.addView(button("▶|") { playNext() }, LinearLayout.LayoutParams(dp(76), dp(66)))
         screen.addView(controls)
+        screen.addView(text("پخش موسیقی", 12f, false, 0xFF728196.toInt()).apply { gravity = Gravity.CENTER })
         handler.post(object : Runnable {
             override fun run() {
                 if (seek.isAttachedToWindow) {
@@ -605,7 +636,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun horizontal() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private fun text(value: String, size: Float, bold: Boolean, color: Int) = TextView(this).apply { text = value; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(5), dp(5), dp(5), dp(5)) }
-    private fun button(value: String, action: () -> Unit) = Button(this).apply { text = value; textSize = 12f; setTextColor(if (value.length < 4) GREEN else Color.WHITE); setBackgroundColor(0xFF171717.toInt()); setOnClickListener { action() } }
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun button(value: String, action: () -> Unit) = Button(this).apply {
+        text = value
+        textSize = if (value.length < 4) 19f else 13f
+        isAllCaps = false
+        minHeight = dp(46)
+        setTextColor(if (value.length < 4) 0xFF62E6B5.toInt() else Color.WHITE)
+        background = rounded(if (value == "▶" || value == "Ⅱ") 0xFF245B50.toInt() else 0xFF202A37.toInt(), 15)
+        setPadding(dp(9), dp(4), dp(9), dp(4))
+        setOnClickListener { action() }
+    }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
@@ -620,7 +661,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val GREEN = 0xFF45E6A0.toInt()
+        private const val GREEN = 0xFF62E6B5.toInt()
         private const val REQUEST_IMPORT_PACKAGE = 910
     }
 }
