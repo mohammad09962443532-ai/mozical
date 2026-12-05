@@ -358,7 +358,7 @@ class MainActivity : AppCompatActivity() {
                     currentTitleView?.text = "در حال پخش: $currentSong"
                 }
                 setOnCompletionListener {
-                    isPlaying = false
+                    this@MainActivity.isPlaying = false
                     playPauseButton.text = "پخش"
                 }
                 setOnErrorListener { _, _, _ ->
