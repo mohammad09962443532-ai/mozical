@@ -39,7 +39,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelSwitch: Switch
     private lateinit var playPauseButton: Button
     private var currentSong = "هیچ آهنگی انتخاب نشده"
-    private var isPlaying = false
+    private var this@MainActivity.isPlaying = false
 
     private val prefs by lazy { getSharedPreferences("musical_settings", MODE_PRIVATE) }
     private val musicDir by lazy { File(filesDir, "music").apply { mkdirs() } }
@@ -352,7 +352,7 @@ class MainActivity : AppCompatActivity() {
                 setDataSource(file.absolutePath)
                 setOnPreparedListener {
                     it.start()
-                    isPlaying = true
+                    this@MainActivity.isPlaying = true
                     playPauseButton.text = "توقف"
                     currentSong = song.optString("title", "آهنگ")
                     currentTitleView?.text = "در حال پخش: $currentSong"
