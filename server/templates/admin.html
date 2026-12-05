@@ -39,16 +39,25 @@ small{color:#bdb5ce}.status{padding:10px;background:#1c1927;border-radius:8px;wh
 <div id="introPreview" class="status">ویدیوی آغازین هنوز بررسی نشده است.</div>
 </section>
 <section class="card">
-<h3>افزودن آهنگ</h3>
+<h3>واردکردن دسته‌جمعی آهنگ‌ها</h3>
+<p>چندین آهنگ را هم‌زمان از گوشی انتخاب کن. نام آهنگ، خواننده، مدت و جلدِ داخل فایل تا جای ممکن خودکار خوانده می‌شود. لازم نیست اطلاعات هر آهنگ را جداگانه بنویسی.</p>
+<label>انتخاب چند فایل آهنگ (می‌توانی ۱۵، ۳۰ یا بیشتر انتخاب کنی)</label>
+<input id="bulkAudio" type="file" accept=".mp3,.m4a,.aac,.ogg,.wav,.flac,audio/*" multiple>
+<label>دسته‌بندی برای همه آهنگ‌ها (اختیاری؛ خالی بماند تا سبک داخل فایل خوانده شود)</label>
+<input id="bulkCategory" list="categoryList" placeholder="مثلاً پاپ یا رپ">
+<button onclick="uploadBulk()">واردکردن همه آهنگ‌ها</button>
+<div id="bulkResult" class="status">هنوز فایلی انتخاب نشده است.</div>
+</section>
+<details class="card"><summary>افزودن یک آهنگ به‌صورت دستی</summary>
 <div class="grid">
 <div><label>عنوان آهنگ</label><input id="title"></div>
 <div><label>خواننده</label><input id="artist"></div>
-<div><label>دسته‌بندی</label><input id="category" list="categoryList"><datalist id="categoryList"></datalist></div>
+<div><label>دسته‌بندی</label><input id="category" list="categoryList"></div>
 </div>
-<label>فایل آهنگ (MP3، M4A، AAC، OGG، WAV یا FLAC)</label><input id="audio" type="file" accept=".mp3,.m4a,.aac,.ogg,.wav,.flac,audio/*">
+<label>فایل آهنگ</label><input id="audio" type="file" accept=".mp3,.m4a,.aac,.ogg,.wav,.flac,audio/*">
 <label>تصویر جلد (اختیاری)</label><input id="cover" type="file" accept="image/*">
 <button onclick="uploadSong()">ثبت آهنگ</button>
-</section>
+</details>
 <section class="card">
 <h3>دسته‌بندی‌ها</h3>
 <div class="grid"><input id="newCategory" placeholder="نام دسته جدید"><button onclick="addCategory()">افزودن دسته</button></div>
@@ -72,6 +81,7 @@ async function api(path,opts={}){const r=await fetch(base()+path,{...opts,header
 async function loadAll(){try{const [s,c,v]=await Promise.all([api('/api/admin/songs'),api('/api/admin/categories'),api('/api/admin/settings')]);$('songs').innerHTML='';s.songs.forEach(x=>{const el=document.createElement('div');el.className='item';const t=document.createElement('span');t.textContent=x.title+' / '+x.artist+' / '+x.category+' '+(x.published?'(منتشرشده)':'(در انتظار انتشار)');const b=document.createElement('button');b.className='danger';b.textContent='حذف';b.onclick=()=>deleteSong(x.id);el.append(t,b);$('songs').append(el)});$('categories').innerHTML='';$('categoryList').innerHTML='';c.categories.forEach(n=>{const o=document.createElement('option');o.value=n;$('categoryList').append(o);const d=document.createElement('div');d.className='item';d.textContent=n;$('categories').append(d)});$('introEnabled').checked=v.introEnabled;$('introMuted').checked=v.introMuted;$('introVolume').value=v.introVolume;$('volumeValue').textContent=v.introVolume;$('introPreview').textContent=v.introFile?'ویدیوی فعلی: '+v.introFile+' | نسخه '+v.introVersion:'ویدیوی اختصاصی تنظیم نشده؛ برنامه از ویدیوی پیش‌فرض استفاده می‌کند.';say('اتصال موفق بود.')}catch(e){say('خطا: '+e.message)}}
 async function uploadIntro(){try{const file=$('introVideo').files[0];if(!file)throw Error('ابتدا ویدیو را انتخاب کن.');const f=new FormData();f.append('video',file);const d=await api('/api/admin/intro',{method:'POST',body:f});$('introPreview').textContent=d.message;loadAll()}catch(e){say('خطا: '+e.message)}}
 async function saveIntroSettings(){try{const d=await api('/api/admin/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({introEnabled:$('introEnabled').checked,introMuted:$('introMuted').checked,introVolume:Number($('introVolume').value)})});say(d.message+' نسخه ویدیو: '+d.introVersion);loadAll()}catch(e){say('خطا: '+e.message)}}
+async function uploadBulk(){try{const files=[...($('bulkAudio').files||[])];if(!files.length)throw Error('ابتدا چند فایل آهنگ انتخاب کن.');const f=new FormData();files.forEach(file=>f.append('audio_files',file));f.append('category',$('bulkCategory').value.trim());$('bulkResult').textContent='در حال بارگذاری '+files.length+' آهنگ... صفحه را نبند.';const d=await api('/api/admin/songs/bulk',{method:'POST',body:f});let report=d.message+'\n';if(d.failed?.length){report+='\nفایل‌های ناموفق:\n'+d.failed.map(x=>x.file+': '+x.error).join('\n')} $('bulkResult').textContent=report;$('bulkAudio').value='';loadAll()}catch(e){$('bulkResult').textContent='خطا: '+e.message}}
 async function uploadSong(){try{const f=new FormData();f.append('title',$('title').value);f.append('artist',$('artist').value);f.append('category',$('category').value);if($('audio').files[0])f.append('audio',$('audio').files[0]);if($('cover').files[0])f.append('cover',$('cover').files[0]);const d=await api('/api/admin/songs',{method:'POST',body:f});say(d.message);$('title').value='';$('artist').value='';$('audio').value='';$('cover').value='';loadAll()}catch(e){say('خطا: '+e.message)}}
 async function addCategory(){try{const f=new FormData();f.append('name',$('newCategory').value);await api('/api/admin/categories',{method:'POST',body:f});$('newCategory').value='';loadAll()}catch(e){say('خطا: '+e.message)}}
 async function deleteSong(id){if(!confirm('این آهنگ حذف شود؟'))return;try{await api('/api/admin/songs/'+id,{method:'DELETE'});loadAll()}catch(e){say('خطا: '+e.message)}}
