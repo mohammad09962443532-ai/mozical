@@ -38,6 +38,7 @@ def init_db():
             title TEXT NOT NULL,
             artist TEXT NOT NULL,
             category TEXT NOT NULL DEFAULT '',
+            album TEXT NOT NULL DEFAULT '',
             audio_file TEXT NOT NULL,
             cover_file TEXT DEFAULT '',
             published INTEGER NOT NULL DEFAULT 0,
@@ -54,12 +55,15 @@ def init_db():
         INSERT OR IGNORE INTO settings(key,value) VALUES('intro_enabled','1');
         INSERT OR IGNORE INTO settings(key,value) VALUES('intro_muted','0');
         INSERT OR IGNORE INTO settings(key,value) VALUES('intro_volume','75');
+        INSERT OR IGNORE INTO settings(key,value) VALUES('intro_fullscreen','1');
         INSERT OR IGNORE INTO settings(key,value) VALUES('intro_version','1');
         INSERT OR IGNORE INTO settings(key,value) VALUES('intro_file','');
         """)
         columns = {row[1] for row in con.execute("PRAGMA table_info(songs)").fetchall()}
         if "duration" not in columns:
             con.execute("ALTER TABLE songs ADD COLUMN duration REAL NOT NULL DEFAULT 0")
+        if "album" not in columns:
+            con.execute("ALTER TABLE songs ADD COLUMN album TEXT NOT NULL DEFAULT ''")
 
 
 def get_setting(con, key, default=""):
@@ -92,6 +96,7 @@ def public_song(row):
         "title": row["title"],
         "artist": row["artist"],
         "category": row["category"],
+        "album": row["album"] if "album" in row.keys() else "",
         "audioUrl": f"/media/{row['audio_file']}",
         "coverUrl": f"/media/{row['cover_file']}" if row["cover_file"] else "",
         "duration": float(row["duration"] or 0) if "duration" in row.keys() else 0
@@ -135,6 +140,7 @@ def public_config():
         introEnabled=enabled,
         introMuted=muted,
         introVolume=volume,
+        introFullscreen=get_setting(con, "intro_fullscreen", "1") == "1",
         introVersion=version,
         introUrl=f"/media/{filename}" if filename else ""
     )
@@ -199,8 +205,8 @@ def add_song():
     audio = request.files.get("audio")
     cover = request.files.get("cover")
 
-    if not title or not artist or not audio:
-        return jsonify(error="عنوان، خواننده و فایل آهنگ الزامی است."), 400
+    if not audio:
+        return jsonify(error="فایل آهنگ الزامی است."), 400
     audio_ext = Path(audio.filename or "").suffix.lower()
     if audio_ext not in AUDIO_EXTENSIONS:
         return jsonify(error="قالب آهنگ پشتیبانی نمی‌شود."), 400
@@ -210,18 +216,26 @@ def add_song():
 
     song_id = uuid.uuid4().hex
     audio_name = f"{song_id}{audio_ext}"
-    audio.save(MEDIA / audio_name)
+    audio_path = MEDIA / audio_name
+    audio.save(audio_path)
+    meta_title, meta_artist, album, genre, duration, embedded_cover, embedded_ext = read_audio_metadata(audio_path, audio.filename or audio_name)
+    title = title or meta_title
+    artist = artist or meta_artist
+    category = category or genre
 
     cover_name = ""
     if cover and cover_ext:
         cover_name = f"{song_id}{cover_ext}"
         cover.save(MEDIA / cover_name)
+    elif embedded_cover:
+        cover_name = f"{song_id}{embedded_ext}"
+        (MEDIA / cover_name).write_bytes(embedded_cover)
 
     with db() as con:
         con.execute("""
-            INSERT INTO songs(id,title,artist,category,audio_file,cover_file,published)
-            VALUES(?,?,?,?,?,?,0)
-        """, (song_id, title, artist, category, audio_name, cover_name))
+            INSERT INTO songs(id,title,artist,category,album,audio_file,cover_file,published,duration)
+            VALUES(?,?,?,?,?,?,?,?,?)
+        """, (song_id, title, artist, category, album, audio_name, cover_name, 0, duration))
         if category:
             con.execute("INSERT OR IGNORE INTO categories(name) VALUES(?)", (category,))
     return jsonify(ok=True, id=song_id, message="آهنگ ثبت شد؛ برای نمایش در برنامه انتشار را بزن."), 201
@@ -232,6 +246,7 @@ def read_audio_metadata(audio_path, original_name):
     title = Path(original_name).stem
     artist = "ناشناخته"
     genre = ""
+    album = ""
     duration = 0.0
     cover_bytes = None
     cover_ext = ".jpg"
@@ -250,6 +265,7 @@ def read_audio_metadata(audio_path, original_name):
             title = first(("title", "TIT2")) or title
             artist = first(("artist", "albumartist", "TPE1")) or artist
             genre = first(("genre", "TCON"))
+            album = first(("album", "TALB"))
             duration = float(getattr(getattr(media, "info", None), "length", 0) or 0)
         # ID3 artwork (MP3)
         try:
@@ -287,7 +303,7 @@ def read_audio_metadata(audio_path, original_name):
         possible_artist, possible_title = title.split(" - ", 1)
         if possible_artist.strip() and possible_title.strip():
             artist, title = possible_artist.strip(), possible_title.strip()
-    return title[:200], artist[:160], genre[:80], duration, cover_bytes, cover_ext
+    return title[:200], artist[:160], album[:200], genre[:80], duration, cover_bytes, cover_ext
 
 
 @app.post("/api/admin/songs/bulk")
@@ -313,16 +329,16 @@ def add_songs_bulk():
             audio_path = MEDIA / audio_name
             try:
                 audio.save(audio_path)
-                title, artist, genre, duration, cover_bytes, cover_ext = read_audio_metadata(audio_path, original)
+                title, artist, album, genre, duration, cover_bytes, cover_ext = read_audio_metadata(audio_path, original)
                 cover_name = ""
                 if cover_bytes:
                     cover_name = f"{song_id}{cover_ext}"
                     (MEDIA / cover_name).write_bytes(cover_bytes)
                 category = category_override or genre
                 con.execute("""
-                    INSERT INTO songs(id,title,artist,category,audio_file,cover_file,published,duration)
-                    VALUES(?,?,?,?,?,?,0,?)
-                """, (song_id, title or Path(original).stem, artist or "ناشناخته", category,
+                    INSERT INTO songs(id,title,artist,category,album,audio_file,cover_file,published,duration)
+                    VALUES(?,?,?,?,?,?,?,0,?)
+                """, (song_id, title or Path(original).stem, artist or "ناشناخته", category, album,
                       audio_name, cover_name, duration))
                 if category:
                     con.execute("INSERT OR IGNORE INTO categories(name) VALUES(?)", (category,))
@@ -370,6 +386,7 @@ def admin_settings():
             introEnabled=get_setting(con, "intro_enabled", "1") == "1",
             introMuted=get_setting(con, "intro_muted", "0") == "1",
             introVolume=max(0, min(100, int(get_setting(con, "intro_volume", "75")))),
+            introFullscreen=get_setting(con, "intro_fullscreen", "1") == "1",
             introVersion=int(get_setting(con, "intro_version", "1")),
             introFile=filename,
             introUrl=f"/media/{filename}" if filename else ""
@@ -380,8 +397,15 @@ def admin_settings():
 @admin_required
 def update_admin_settings():
     data = request.get_json(silent=True) or request.form
-    enabled = bool(data.get("introEnabled", True))
-    muted = bool(data.get("introMuted", False))
+    def as_bool(value, default):
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return default
+        return str(value).strip().lower() in ("1", "true", "yes", "on")
+    enabled = as_bool(data.get("introEnabled"), True)
+    muted = as_bool(data.get("introMuted"), False)
+    fullscreen = as_bool(data.get("introFullscreen"), True)
     try:
         volume = max(0, min(100, int(data.get("introVolume", 75))))
     except (TypeError, ValueError):
@@ -390,6 +414,7 @@ def update_admin_settings():
         set_setting(con, "intro_enabled", "1" if enabled else "0")
         set_setting(con, "intro_muted", "1" if muted else "0")
         set_setting(con, "intro_volume", volume)
+        set_setting(con, "intro_fullscreen", "1" if fullscreen else "0")
         version = int(get_setting(con, "intro_version", "1"))
     return jsonify(ok=True, introVersion=version, message="تنظیمات ویدیوی آغازین ذخیره شد.")
 

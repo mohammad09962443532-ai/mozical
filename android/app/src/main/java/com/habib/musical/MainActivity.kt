@@ -1,16 +1,18 @@
 package com.habib.musical
 
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -23,6 +25,7 @@ import android.widget.VideoView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -32,13 +35,14 @@ import java.net.URL
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import java.util.zip.ZipInputStream
 
 class MainActivity : AppCompatActivity() {
     private val io = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
-    private var player: MediaPlayer? = null
-    private var isPlaying = false
     private var currentIndex = -1
+    private var activeCollectionField = ""
+    private var activeCollectionValue = ""
     private var currentSong: JSONObject? = null
     private var songs = JSONArray()
     private lateinit var root: LinearLayout
@@ -54,19 +58,41 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 700)
+        }
+        ContextCompat.registerReceiver(this, playbackReceiver,
+            IntentFilter().apply {
+                addAction(MusicPlaybackService.ACTION_COMPLETED)
+                addAction(MusicPlaybackService.ACTION_ERROR)
+                addAction(MusicPlaybackService.ACTION_STATE)
+            }, ContextCompat.RECEIVER_NOT_EXPORTED)
         // Intro starts immediately from the last cached configuration. Network updates are silent.
         if (prefs.getBoolean("intro_enabled", true)) showIntro() else showHome()
         io.execute { refreshFromServer(silent = true) }
     }
 
+    private val playbackReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            when (intent?.action) {
+                MusicPlaybackService.ACTION_COMPLETED -> playNext()
+                MusicPlaybackService.ACTION_ERROR -> toast("پخش این فایل با خطا روبه‌رو شد.")
+                MusicPlaybackService.ACTION_STATE -> {
+                    if (::miniPlay.isInitialized) miniPlay.text =
+                        if (MusicPlaybackService.isPlaying) "Ⅱ" else "▶"
+                }
+            }
+        }
+    }
+
     private fun showIntro() {
-        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
-            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+        window.decorView.systemUiVisibility =
+            if (prefs.getBoolean("intro_fullscreen", true)) {
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            } else View.SYSTEM_UI_FLAG_VISIBLE
         val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val video = VideoView(this)
         frame.addView(video, FrameLayout.LayoutParams(-1, -1))
@@ -150,17 +176,57 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(0, dp(48), 1f))
         }
         root.addView(ScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(nav) }, LinearLayout.LayoutParams(-1, dp(50)))
-        search.addTextChangedListener(SimpleTextWatcher { query -> renderSongs(query) })
+        search.addTextChangedListener(SimpleTextWatcher { query -> activeCollectionField = ""; activeCollectionValue = ""; renderSongs(query) })
         loadLocalSongs()
     }
 
     private fun filterSongs(label: String) {
-        val query = when (label) {
-            "علاقه‌مندی‌ها" -> "__favorites__"
-            "آلبوم‌ها", "هنرمندان", "سبک‌ها", "پوشه‌ها" -> label
-            else -> ""
+        when (label) {
+            "علاقه‌مندی‌ها" -> {
+                activeCollectionField = "__favorites__"
+                activeCollectionValue = ""
+                renderSongs()
+            }
+            "آلبوم‌ها" -> renderCollection("album", "آلبوم‌ها")
+            "هنرمندان" -> renderCollection("artist", "هنرمندان")
+            "سبک‌ها" -> renderCollection("category", "سبک‌ها")
+            "پوشه‌ها" -> renderCollection("extension", "نوع فایل‌ها")
+            else -> {
+                activeCollectionField = ""
+                activeCollectionValue = ""
+                renderSongs()
+            }
         }
-        renderSongs(query)
+    }
+
+    private fun renderCollection(field: String, heading: String) {
+        if (!::songsBox.isInitialized) return
+        activeCollectionField = ""
+        activeCollectionValue = ""
+        songsBox.removeAllViews()
+        songsBox.addView(button("‹ بازگشت به همه آهنگ‌ها") { renderSongs() })
+        songsBox.addView(text(heading, 18f, true, GREEN))
+        val groups = linkedMapOf<String, Int>()
+        for (i in 0 until songs.length()) {
+            val song = songs.optJSONObject(i) ?: continue
+            val value = when (field) {
+                "album" -> song.optString("album").ifBlank { "بدون آلبوم" }
+                "artist" -> song.optString("artist").ifBlank { "هنرمند ناشناس" }
+                "category" -> song.optString("category").ifBlank { "بدون سبک" }
+                else -> song.optString("audioFile").substringAfterLast('.', "نامشخص").uppercase()
+            }
+            groups[value] = (groups[value] ?: 0) + 1
+        }
+        if (groups.isEmpty()) {
+            songsBox.addView(text("هنوز موردی برای نمایش وجود ندارد.", 14f, false, 0xFFAAAAAA.toInt()))
+        }
+        groups.toSortedMap().forEach { (name, count) ->
+            songsBox.addView(button("$name  •  $count آهنگ") {
+                activeCollectionField = field
+                activeCollectionValue = name
+                renderSongs()
+            }, LinearLayout.LayoutParams(-1, dp(52)))
+        }
     }
 
     private fun renderSongs(query: String = "") {
@@ -174,13 +240,15 @@ class MainActivity : AppCompatActivity() {
             val artist = song.optString("artist", "ناشناس")
             val category = song.optString("category", "")
             val id = song.optString("id", title)
-            val matches = when (q) {
-                "__favorites__" -> favorites.contains(id)
-                "آلبوم‌ها" -> true
-                "هنرمندان" -> true
-                "سبک‌ها" -> category.isNotBlank()
-                "پوشه‌ها" -> true
-                else -> q.isBlank() || title.lowercase().contains(q) || artist.lowercase().contains(q) || category.lowercase().contains(q)
+            val album = song.optString("album", "").ifBlank { "بدون آلبوم" }
+            val matches = when {
+                activeCollectionField == "__favorites__" -> favorites.contains(id)
+                activeCollectionField == "album" -> album == activeCollectionValue
+                activeCollectionField == "artist" -> artist.ifBlank { "هنرمند ناشناس" } == activeCollectionValue
+                activeCollectionField == "category" -> category.ifBlank { "بدون سبک" } == activeCollectionValue
+                activeCollectionField == "extension" -> song.optString("audioFile").substringAfterLast('.', "نامشخص").uppercase() == activeCollectionValue
+                else -> q.isBlank() || title.lowercase().contains(q) || artist.lowercase().contains(q) ||
+                    category.lowercase().contains(q) || album.lowercase().contains(q)
             }
             if (!matches) continue
             shown++
@@ -204,7 +272,7 @@ class MainActivity : AppCompatActivity() {
             val line = View(this).apply { setBackgroundColor(0xFF242424.toInt()) }
             songsBox.addView(line, LinearLayout.LayoutParams(-1, dp(1)))
         }
-        if (shown == 0) songsBox.addView(text("هنوز آهنگی ذخیره نشده است. سرور را در Termux اجرا کن و از پنل آهنگ منتشر کن.", 14f, false, 0xFFAAAAAA.toInt()))
+        if (shown == 0) songsBox.addView(text("آهنگی در این بخش پیدا نشد.", 14f, false, 0xFFAAAAAA.toInt()))
     }
 
     private fun showPlayerScreen() {
@@ -223,23 +291,29 @@ class MainActivity : AppCompatActivity() {
         screen.addView(cover, artParams)
         screen.addView(text(song.optString("title", "بدون عنوان"), 21f, true, Color.WHITE).apply { gravity = Gravity.CENTER })
         screen.addView(text(song.optString("artist", "ناشناس"), 15f, false, 0xFFAAAAAA.toInt()).apply { gravity = Gravity.CENTER })
-        val seek = SeekBar(this).apply { max = (player?.duration ?: 1).coerceAtLeast(1); progress = player?.currentPosition ?: 0 }
+        val seek = SeekBar(this).apply { max = MusicPlaybackService.duration.coerceAtLeast(1); progress = MusicPlaybackService.position }
         screen.addView(seek, LinearLayout.LayoutParams(-1, dp(48)))
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) player?.seekTo(progress) }
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) {
+                val seekIntent = Intent(this@MainActivity, MusicPlaybackService::class.java).apply {
+                    action = MusicPlaybackService.ACTION_SEEK
+                    putExtra(MusicPlaybackService.EXTRA_POSITION, progress)
+                }
+                startService(seekIntent)
+            } }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
         val controls = horizontal().apply { gravity = Gravity.CENTER }
         controls.addView(button("|◀") { playPrevious() })
-        controls.addView(button(if (isPlaying) "Ⅱ" else "▶") { togglePlayback(); showPlayerScreen() })
+        controls.addView(button(if (MusicPlaybackService.isPlaying) "Ⅱ" else "▶") { togglePlayback(); showPlayerScreen() })
         controls.addView(button("▶|") { playNext() })
         screen.addView(controls)
         handler.post(object : Runnable {
             override fun run() {
                 if (seek.isAttachedToWindow) {
-                    seek.max = (player?.duration ?: 1).coerceAtLeast(1)
-                    seek.progress = player?.currentPosition ?: 0
+                    seek.max = MusicPlaybackService.duration.coerceAtLeast(1)
+                    seek.progress = MusicPlaybackService.position
                     handler.postDelayed(this, 500)
                 }
             }
@@ -261,34 +335,28 @@ class MainActivity : AppCompatActivity() {
         val filename = song.optString("audioFile")
         val file = File(musicDir, filename)
         if (!file.exists()) { toast("فایل این آهنگ روی گوشی نیست. سرور را بررسی کن."); return }
+        currentSong = song
+        currentIndex = index
         try {
-            player?.release()
-            currentSong = song
-            currentIndex = index
-            player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                setOnPreparedListener { mp ->
-                    mp.start()
-                    this@MainActivity.isPlaying = true
-                    if (::miniTitle.isInitialized) miniTitle.text = song.optString("title", "آهنگ") + " • " + song.optString("artist", "")
-                    if (::miniPlay.isInitialized) miniPlay.text = "Ⅱ"
-                }
-                setOnCompletionListener {
-                    this@MainActivity.isPlaying = false
-                    playNext()
-                }
-                setOnErrorListener { _, _, _ -> runOnUiThread { toast("این قالب صوتی پشتیبانی نمی‌شود") }; true }
-                prepareAsync()
+            val intent = Intent(this, MusicPlaybackService::class.java).apply {
+                action = MusicPlaybackService.ACTION_PLAY
+                putExtra(MusicPlaybackService.EXTRA_PATH, file.absolutePath)
+                putExtra(MusicPlaybackService.EXTRA_TITLE, song.optString("title", "آهنگ"))
+                putExtra(MusicPlaybackService.EXTRA_ARTIST, song.optString("artist", ""))
             }
-        } catch (e: Exception) { toast("پخش آهنگ انجام نشد: ${e.message}") }
+            ContextCompat.startForegroundService(this, intent)
+            if (::miniTitle.isInitialized) miniTitle.text =
+                song.optString("title", "آهنگ") + " • " + song.optString("artist", "")
+            if (::miniPlay.isInitialized) miniPlay.text = "Ⅱ"
+        } catch (e: Exception) {
+            toast("شروع پخش ناموفق بود: ${e.message}")
+        }
     }
 
     private fun togglePlayback() {
-        val p = player ?: run { toast("ابتدا یک آهنگ انتخاب کن"); return }
-        try {
-            if (p.isPlaying) { p.pause(); isPlaying = false; miniPlay.text = "▶" }
-            else { p.start(); isPlaying = true; miniPlay.text = "Ⅱ" }
-        } catch (_: Exception) { toast("پخش‌کننده آماده نیست") }
+        if (currentSong == null) { toast("ابتدا یک آهنگ انتخاب کن"); return }
+        val intent = Intent(this, MusicPlaybackService::class.java).setAction(MusicPlaybackService.ACTION_TOGGLE)
+        try { startService(intent) } catch (_: Exception) { toast("کنترل پخش در دسترس نیست") }
     }
 
     private fun loadLocalSongs() {
@@ -321,37 +389,70 @@ class MainActivity : AppCompatActivity() {
                 .putBoolean("intro_enabled", config.optBoolean("introEnabled", true))
                 .putBoolean("intro_muted", config.optBoolean("introMuted", false))
                 .putInt("intro_volume", config.optInt("introVolume", 75).coerceIn(0, 100))
+                .putBoolean("intro_fullscreen", config.optBoolean("introFullscreen", true))
                 .apply()
 
             val manifest = apiGet("/api/v1/manifest")
             val remoteSongs = manifest.optJSONArray("songs") ?: JSONArray()
-            val localSongs = JSONArray()
+            // Keep previously downloaded entries even if the server temporarily omits them.
+            val mergedSongs = linkedMapOf<String, JSONObject>()
+            if (songsFile.exists()) {
+                try {
+                    val cached = JSONArray(songsFile.readText(Charsets.UTF_8))
+                    for (i in 0 until cached.length()) {
+                        val old = cached.optJSONObject(i) ?: continue
+                        val oldId = old.optString("id")
+                        if (oldId.isNotBlank()) mergedSongs[oldId] = JSONObject(old.toString())
+                    }
+                } catch (_: Exception) {}
+            }
             var downloaded = 0
+            var failed = 0
             for (i in 0 until remoteSongs.length()) {
                 val remote = remoteSongs.getJSONObject(i)
                 val id = remote.getString("id")
-                val audioName = "song_${safeName(id)}.${extensionFrom(remote.optString("audioUrl"))}"
-                val audioFile = File(musicDir, audioName)
-                val audioUrl = remote.optString("audioUrl")
-                if (!audioFile.exists() && audioUrl.isNotBlank()) { downloadFile(audioUrl, audioFile); downloaded++ }
-                var coverName = ""
-                val coverUrl = remote.optString("coverUrl")
-                if (coverUrl.isNotBlank()) {
-                    coverName = "cover_${safeName(id)}.${extensionFrom(coverUrl)}"
-                    val coverFile = File(musicDir, coverName)
-                    if (!coverFile.exists()) downloadFile(coverUrl, coverFile)
+                try {
+                    val audioName = "song_${safeName(id)}.${extensionFrom(remote.optString("audioUrl"))}"
+                    val audioFile = File(musicDir, audioName)
+                    val audioUrl = remote.optString("audioUrl")
+                    if (!audioFile.exists() && audioUrl.isNotBlank()) {
+                        downloadFile(audioUrl, audioFile)
+                        if (audioFile.exists() && audioFile.length() > 0L) downloaded++
+                    }
+                    if (!audioFile.exists() || audioFile.length() == 0L) {
+                        failed++
+                        continue
+                    }
+                    var coverName = ""
+                    val coverUrl = remote.optString("coverUrl")
+                    if (coverUrl.isNotBlank()) {
+                        coverName = "cover_${safeName(id)}.${extensionFrom(coverUrl)}"
+                        val coverFile = File(musicDir, coverName)
+                        if (!coverFile.exists()) downloadFile(coverUrl, coverFile)
+                        if (!coverFile.exists() || coverFile.length() == 0L) coverName = ""
+                    }
+                    val item = JSONObject(remote.toString())
+                    item.put("audioFile", audioName)
+                    item.put("coverFile", coverName)
+                    mergedSongs[id] = item
+                } catch (_: Exception) {
+                    failed++
                 }
-                val item = JSONObject(remote.toString())
-                item.put("audioFile", audioName)
-                item.put("coverFile", coverName)
-                localSongs.put(item)
             }
-            songsFile.writeText(localSongs.toString(), Charsets.UTF_8)
+            val localSongs = JSONArray()
+            mergedSongs.values.forEach { localSongs.put(it) }
+            val tempManifest = File(filesDir, "songs.json.part")
+            tempManifest.writeText(localSongs.toString(), Charsets.UTF_8)
+            if (!tempManifest.renameTo(songsFile)) {
+                tempManifest.copyTo(songsFile, overwrite = true)
+                tempManifest.delete()
+            }
             prefs.edit().putInt("local_version", manifest.optInt("version", 0)).apply()
             runOnUiThread {
                 if (::songsBox.isInitialized) loadLocalSongs()
-                if (::statusText.isInitialized) statusText.text = "فهرست به‌روز است؛ $downloaded آهنگ جدید دریافت شد."
-                if (!silent) toast("به‌روزرسانی انجام شد؛ $downloaded آهنگ جدید")
+                if (::statusText.isInitialized) statusText.text =
+                    "همگام‌سازی انجام شد؛ $downloaded آهنگ تازه دریافت شد، $failed مورد ناموفق بود."
+                if (!silent) toast("همگام‌سازی انجام شد؛ $downloaded آهنگ تازه دریافت شد.")
             }
         } catch (e: Exception) {
             if (!silent) runOnUiThread { if (::statusText.isInitialized) statusText.text = "سرور در دسترس نیست؛ آهنگ‌های آفلاین محفوظ‌اند." }
@@ -372,8 +473,14 @@ class MainActivity : AppCompatActivity() {
         try {
             if (c.responseCode !in 200..299) throw IllegalStateException("Download HTTP ${c.responseCode}")
             val temp = File(destination.parentFile, destination.name + ".part")
-            c.inputStream.use { input -> FileOutputStream(temp).use { output -> input.copyTo(output) } }
-            if (!temp.renameTo(destination)) { temp.copyTo(destination, overwrite = true); temp.delete() }
+            try {
+                c.inputStream.use { input -> FileOutputStream(temp).use { output -> input.copyTo(output) } }
+                if (temp.length() <= 0L) throw IllegalStateException("فایل دانلودشده خالی است")
+                if (!temp.renameTo(destination)) { temp.copyTo(destination, overwrite = true); temp.delete() }
+            } catch (e: Exception) {
+                temp.delete()
+                throw e
+            }
         } finally { c.disconnect() }
     }
 
@@ -385,12 +492,96 @@ class MainActivity : AppCompatActivity() {
     private fun safeName(value: String) = value.replace(Regex("[^A-Za-z0-9_-]"), "").take(50).ifBlank { "track" }
 
     private fun showMoreMenu() {
-        val choices = arrayOf("بررسی به‌روزرسانی آهنگ‌ها", "بسته انتقال کتابخانه", "درباره Musical")
+        val choices = arrayOf("بررسی به‌روزرسانی آهنگ‌ها", "ساخت بسته انتقال", "واردکردن بسته انتقال", "درباره Musical")
         androidx.appcompat.app.AlertDialog.Builder(this).setItems(choices) { _, which ->
-            when (which) { 0 -> syncSongs(); 1 -> exportTransferPackage(); 2 -> showAppInfo() }
+            when (which) {
+                0 -> syncSongs()
+                1 -> exportTransferPackage()
+                2 -> importTransferPackage()
+                3 -> showAppInfo()
+            }
         }.show()
     }
     private fun showAppInfo() { androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Musical").setMessage("پخش‌کننده موسیقی آفلاین\nسرور از Termux اجرا می‌شود و مدیریت آهنگ‌ها در پنل مرورگر است.").setPositiveButton("بستن", null).show() }
+
+    private fun importTransferPackage() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+        }
+        startActivityForResult(intent, REQUEST_IMPORT_PACKAGE)
+    }
+
+    @Deprecated("Deprecated in Android API; kept for broad device compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_IMPORT_PACKAGE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        io.execute {
+            try {
+                var importedFiles = 0
+                var totalBytes = 0L
+                contentResolver.openInputStream(uri)?.use { raw ->
+                    ZipInputStream(raw).use { zip ->
+                        var entry = zip.nextEntry
+                        var entries = 0
+                        while (entry != null) {
+                            entries++
+                            if (entries > 5000) throw IllegalStateException("تعداد فایل‌های بسته بیش از حد مجاز است.")
+                            if (!entry.isDirectory && entry.name == "library/songs.json") {
+                                val bytes = zip.readBytes()
+                                totalBytes += bytes.size
+                                if (totalBytes > 1024L * 1024L * 1024L) throw IllegalStateException("حجم بسته بیش از حد مجاز است.")
+                                JSONArray(String(bytes, Charsets.UTF_8)) // Validate before replacing the current library.
+                                val temp = File(filesDir, "songs-import.part")
+                                temp.writeBytes(bytes)
+                                if (!temp.renameTo(songsFile)) {
+                                    temp.copyTo(songsFile, overwrite = true)
+                                    temp.delete()
+                                }
+                            } else if (!entry.isDirectory && entry.name.startsWith("library/music/")) {
+                                val name = entry.name.substringAfterLast('/')
+                                if (!name.matches(Regex("[A-Za-z0-9._-]{1,180}"))) {
+                                    zip.closeEntry()
+                                    entry = zip.nextEntry
+                                    continue
+                                }
+                                val destination = File(musicDir, name)
+                                val tempDestination = File(musicDir, "$name.importing")
+                                var written = 0L
+                                FileOutputStream(tempDestination).use { output ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    while (true) {
+                                        val count = zip.read(buffer)
+                                        if (count <= 0) break
+                                        written += count
+                                        totalBytes += count
+                                        if (totalBytes > 1024L * 1024L * 1024L) throw IllegalStateException("حجم بسته بیش از حد مجاز است.")
+                                        output.write(buffer, 0, count)
+                                    }
+                                }
+                                if (written > 0) {
+                                    if (!tempDestination.renameTo(destination)) {
+                                        tempDestination.copyTo(destination, overwrite = true)
+                                        tempDestination.delete()
+                                    }
+                                    importedFiles++
+                                } else tempDestination.delete()
+                            }
+                            zip.closeEntry()
+                            entry = zip.nextEntry
+                        }
+                    }
+                } ?: throw IllegalStateException("فایل بسته قابل خواندن نیست.")
+                runOnUiThread {
+                    loadLocalSongs()
+                    toast("بسته انتقال وارد شد؛ $importedFiles فایل موسیقی بازیابی شد.")
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("واردکردن بسته ناموفق بود: ${e.message}") }
+            }
+        }
+    }
 
     private fun exportTransferPackage() {
         io.execute {
@@ -421,9 +612,17 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         if (::root.isInitialized && root.isAttachedToWindow) showHome() else super.onBackPressed()
     }
-    override fun onDestroy() { handler.removeCallbacksAndMessages(null); player?.release(); player = null; io.shutdown(); super.onDestroy() }
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        try { unregisterReceiver(playbackReceiver) } catch (_: Exception) {}
+        io.shutdown()
+        super.onDestroy()
+    }
 
-    companion object { private const val GREEN = 0xFF45E6A0.toInt() }
+    companion object {
+        private const val GREEN = 0xFF45E6A0.toInt()
+        private const val REQUEST_IMPORT_PACKAGE = 910
+    }
 }
 
 private class SimpleTextWatcher(val changed: (String) -> Unit) : android.text.TextWatcher {
