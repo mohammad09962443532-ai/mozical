@@ -5,6 +5,11 @@ plugins {
 android {
     namespace = "com.habib.musical"
     compileSdk = 35
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
     defaultConfig {
         applicationId = "com.habib.musical"
         minSdk = 23
@@ -12,4 +17,9 @@ android {
         versionCode = 1
         versionName = "1.0.0"
     }
+}
+
+
+kotlin {
+    jvmToolchain(17)
 }
