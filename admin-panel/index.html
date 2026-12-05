@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>پنل مدیریت Musical</title>
+<style>
+body{font-family:Tahoma,Arial;background:#f2f4f8;margin:0;padding:18px;color:#202633}
+main{max-width:760px;margin:auto;background:white;padding:22px;border-radius:14px}
+input,button{font:inherit;padding:11px;margin:5px 0;max-width:100%;box-sizing:border-box}
+input{width:100%;border:1px solid #ccd2dc;border-radius:8px}
+button{border:0;border-radius:8px;background:#263b65;color:white;padding:12px 18px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.song{padding:10px;border-bottom:1px solid #ddd}
+#status{white-space:pre-wrap}@media(max-width:600px){.row{grid-template-columns:1fr}}
+</style></head>
+<body><main>
+<h2>پنل مدیریت Musical</h2>
+<label>نشانی API سرور</label><input id="api" placeholder="https://your-domain.example">
+<label>رمز مدیر</label><input id="password" type="password">
+<button onclick="loadSongs()">بارگذاری آهنگ‌ها</button><hr>
+<h3>افزودن آهنگ</h3>
+<input id="title" placeholder="عنوان آهنگ"><input id="artist" placeholder="نام خواننده">
+<div class="row"><div>فایل موسیقی<input id="audio" type="file" accept="audio/*"></div>
+<div>تصویر جلد<input id="cover" type="file" accept="image/*"></div></div>
+<button onclick="uploadSong()">آپلود آهنگ</button>
+<button onclick="publish()">انتشار فهرست به‌روزرسانی</button>
+<h3>فهرست آهنگ‌ها</h3><div id="songs"></div><p id="status"></p>
+</main>
+<script>
+const el=id=>document.getElementById(id), base=()=>el('api').value.trim().replace(/\\/+$/,'');
+const auth=()=>({'X-Admin-Password':el('password').value});
+async function loadSongs(){try{const r=await fetch(base()+'/api/songs'),d=await r.json();
+el('songs').innerHTML=(d.songs||[]).map(s=>'<div class="song">'+esc(s.title)+' - '+esc(s.artist||'')+'</div>').join('');
+el('status').textContent='فهرست دریافت شد.';}catch(e){el('status').textContent='خطا: '+e.message;}}
+async function uploadSong(){const a=el('audio').files[0];if(!a){el('status').textContent='فایل موسیقی را انتخاب کن.';return;}
+const f=new FormData();f.append('title',el('title').value);f.append('artist',el('artist').value);f.append('audio',a);
+if(el('cover').files[0])f.append('cover',el('cover').files[0]);
+try{const r=await fetch(base()+'/api/admin/songs',{method:'POST',headers:auth(),body:f});el('status').textContent=JSON.stringify(await r.json(),null,2);if(r.ok)loadSongs();}
+catch(e){el('status').textContent='خطا: '+e.message;}}
+async function publish(){try{const r=await fetch(base()+'/api/admin/publish',{method:'POST',headers:auth()});el('status').textContent=JSON.stringify(await r.json(),null,2);}
+catch(e){el('status').textContent='خطا: '+e.message;}}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+</script></body></html>
